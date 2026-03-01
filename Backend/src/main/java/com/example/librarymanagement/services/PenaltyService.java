@@ -1,0 +1,82 @@
+package com.example.librarymanagement.services;
+
+import com.example.librarymanagement.entities.Loan;
+import com.example.librarymanagement.entities.User;
+import com.example.librarymanagement.enums.LoanStatus;
+import com.example.librarymanagement.enums.UserStatus;
+import com.example.librarymanagement.repositories.LoanRepository;
+import com.example.librarymanagement.repositories.UserRepository;
+import jakarta.annotation.PostConstruct;
+import lombok.RequiredArgsConstructor;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.stereotype.Service;
+
+import java.time.LocalDate;
+import java.util.List;
+
+@Service
+@RequiredArgsConstructor
+public class PenaltyService {
+
+    private static final int BAN_DAYS = 3;
+    private final UserRepository userRepository;
+    private final LoanRepository loanRepository;
+
+    @PostConstruct
+    public void checkPenalty() {
+        checkOverdueBorrowBook();
+    }
+
+    @Scheduled(cron = "0 0 0 * * ?")
+    public void checkOverdueBorrowBook() {
+        LocalDate today = LocalDate.now();
+
+        List<Loan> needOverdue = loanRepository.findByBorrowStatusAndDueDayBefore(LoanStatus.ACTIVE, today);
+        for(Loan loan : needOverdue) {
+            loan.setBorrowStatus(LoanStatus.OVERDUE);
+            loanRepository.save(loan);
+        }
+
+        List<User> allUsers = userRepository.findAll();
+        for(User user : allUsers)
+            applyPenalty(user);
+    }
+
+    private void applyPenalty(User user) {
+        LocalDate today = LocalDate.now();
+        int overdueCount = countOverdueOfUser(user);
+
+        if(overdueCount>0) {
+            user.setStatus(UserStatus.BANNED);
+            LocalDate newBanUtil = today.plusDays(overdueCount*BAN_DAYS);
+            user.setBanUtil(newBanUtil);
+            userRepository.save(user);
+            return;
+        }
+
+        if(user.getBanUtil()!=null && !today.isBefore(user.getBanUtil())) {
+            user.setBanUtil(null);
+
+            boolean hasActive = loanRepository.existsByUserAndBorrowStatus(user, LoanStatus.ACTIVE);
+            if(hasActive) {
+                user.setStatus(UserStatus.BORROWING);
+            } else {
+                user.setStatus(UserStatus.ACTIVE);
+            }
+
+            userRepository.save(user);
+            return;
+        }
+
+        if(user.getBanUtil()!=null && today.isBefore(user.getBanUtil())) {
+            user.setStatus(UserStatus.BANNED);
+            userRepository.save(user);
+            return;
+        }
+    }
+
+    private int countOverdueOfUser(User user) {
+        List<Loan> overdueLoans = loanRepository.findByUser_UserIdAndBorrowStatus(user.getUserId(), LoanStatus.OVERDUE);
+        return overdueLoans.size();
+    }
+}
